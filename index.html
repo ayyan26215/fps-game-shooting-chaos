@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>3D FPS Game</title>
+  <style>
+    body { margin: 0; overflow: hidden; }
+    canvas { display: block; }
+    #menu {
+      position: absolute;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      background: rgba(0,0,0,0.8);
+      color: white;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      z-index: 10;
+    }
+    #hud {
+      position: absolute;
+      top: 10px; left: 10px;
+      color: white;
+      font-family: Arial, sans-serif;
+      font-size: 20px;
+      display: none;
+      z-index: 5;
+    }
+    #crosshair {
+      position: absolute;
+      top: 50%; left: 50%;
+      transform: translate(-50%, -50%);
+      width: 10px; height: 10px;
+      border: 2px solid white;
+      border-radius: 50%;
+      display: none;
+      z-index: 5;
+    }
+  </style>
+</head>
+<body>
+  <div id="menu">
+    <h1>3D FPS Game</h1>
+    <label>Choose Gun:
+      <select id="gunSelect">
+        <option value="Pistol">Pistol</option>
+        <option value="Rifle">Rifle</option>
+        <option value="Shotgun">Shotgun</option>
+        <option value="Sniper">Sniper</option>
+        <option value="SMG">SMG</option>
+      </select>
+    </label><br/>
+    <label>Enemies:
+      <input id="enemyCount" type="number" value="10" min="1" max="100"/>
+    </label><br/>
+    <button onclick="startGame()">Start Game</button>
+  </div>
+  <div id="hud">Health: <span id="health">100</span></div>
+  <div id="crosshair"></div>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128/examples/js/controls/PointerLockControls.js"></script>
+  <script>
+    let scene, camera, renderer, controls;
+    let bullets=[], enemies=[], grenades=[], smokes=[];
+    let houseWalls=[], houseBox;
+    let moveForward=false, moveBackward=false, moveLeft=false, moveRight=false;
+    let velocity=new THREE.Vector3();
+    let currentGun="Pistol", lastShotTime=0, zoomedIn=false;
+    let playerHealth=100;
+
+    function init() {
+      scene=new THREE.Scene();
+      camera=new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+      renderer=new THREE.WebGLRenderer();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      document.body.appendChild(renderer.domElement);
+
+      const light=new THREE.DirectionalLight(0xffffff,1);
+      light.position.set(5,10,7);
+      scene.add(light);
+      scene.add(new THREE.AmbientLight(0x404040));
+
+      const floor=new THREE.Mesh(new THREE.PlaneGeometry(200,200), new THREE.MeshLambertMaterial({color:0x228B22}));
+      floor.rotation.x=-Math.PI/2;
+      scene.add(floor);
+
+      buildHouse();
+
+      controls=new THREE.PointerLockControls(camera, document.body);
+      camera.position.set(0,2,10);
+
+      document.addEventListener("keydown", keyDown);
+      document.addEventListener("keyup", keyUp);
+      document.addEventListener("click", ()=>{ if(document.pointerLockElement!==document.body) controls.lock(); else shoot(); });
+      document.addEventListener("mousedown",(e)=>{
+        if(currentGun==="Sniper" && e.button===2){
+          zoomedIn=true; camera.fov=30; camera.updateProjectionMatrix();
+        }
+      });
+      document.addEventListener("mouseup",(e)=>{
+        if(currentGun==="Sniper" && e.button===2){
+          zoomedIn=false; camera.fov=75; camera.updateProjectionMatrix();
+        }
+      });
+
+      window.addEventListener("resize", ()=>{camera.aspect=window.innerWidth/window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight);});
+    }
+
+    function buildHouse(){
+      const houseSize=10;
+      const wallMat=new THREE.MeshLambertMaterial({color:0xaaaaaa});
+      const walls=[];
+      const wall1=new THREE.Mesh(new THREE.BoxGeometry(houseSize,5,0.5),wallMat);
+      wall1.position.set(0,2.5,-houseSize/2);
+      scene.add(wall1); walls.push(wall1);
+      const wall2=new THREE.Mesh(new THREE.BoxGeometry(houseSize,5,0.5),wallMat);
+      wall2.position.set(0,2.5,houseSize/2);
+      scene.add(wall2); walls.push(wall2);
+      const wall3=new THREE.Mesh(new THREE.BoxGeometry(0.5,5,houseSize),wallMat);
+      wall3.position.set(-houseSize/2,2.5,0);
+      scene.add(wall3); walls.push(wall3);
+      const wall4=new THREE.Mesh(new THREE.BoxGeometry(0.5,5,houseSize),wallMat);
+      wall4.position.set(houseSize/2,2.5,0);
+      scene.add(wall4); walls.push(wall4);
+      const roof=new THREE.Mesh(new THREE.BoxGeometry(houseSize,0.5,houseSize),wallMat);
+      roof.position.set(0,5,0);
+      scene.add(roof);
+
+      walls.forEach(w=>houseWalls.push(new THREE.Box3().setFromObject(w)));
+      houseBox=new THREE.Box3().setFromObject(new THREE.Mesh(new THREE.BoxGeometry(houseSize,5,houseSize)));
+      
+      const stairMat=new THREE.MeshLambertMaterial({color:0xcccccc});
+      for(let i=0;i<6;i++){
+        const step=new THREE.Mesh(new THREE.BoxGeometry(4,0.5,1.5),stairMat);
+        step.position.set(houseSize/2+2,0.25+i*0.5,houseSize/2-i*1.5);
+        scene.add(step);
+        houseWalls.push(new THREE.Box3().setFromObject(step));
+      }
+    }
+
+    function startGame(){
+      document.getElementById("menu").style.display="none";
+      document.getElementById("hud").style.display="block";
+      document.getElementById("crosshair").style.display="block";
+      currentGun=document.getElementById("gunSelect").value;
+      const count=parseInt(document.getElementById("enemyCount").value);
+      spawnEnemies(count);
+      animate();
+    }
+
+    function spawnEnemies(n){
+      const mat=new THREE.MeshLambertMaterial({color:0xff0000});
+      for(let i=0;i<n;i++){
+        const e=new THREE.Mesh(new THREE.BoxGeometry(1,2,1),mat);
+        e.position.set((Math.random()-0.5)*50,1,(Math.random()-0.5)*50);
+        scene.add(e); enemies.push(e);
+      }
+    }
+
+    function keyDown(e){
+      if(e.code==="KeyW") moveForward=true;
+      if(e.code==="KeyS") moveBackward=true;
+      if(e.code==="KeyA") moveLeft=true;
+      if(e.code==="KeyD") moveRight=true;
+      if(e.code==="KeyG") throwGrenade();
+      if(e.code==="KeyH") throwSmoke();
+    }
+    function keyUp(e){
+      if(e.code==="KeyW") moveForward=false;
+      if(e.code==="KeyS") moveBackward=false;
+      if(e.code==="KeyA") moveLeft=false;
+      if(e.code==="KeyD") moveRight=false;
+    }
+
+    function shoot(){
+      if(currentGun==="Pistol") createBullet(1,1,1);
+      else if(currentGun==="Rifle") for(let i=0;i<3;i++) createBullet(1,1.5,1);
+      else if(currentGun==="Shotgun") for(let i=0;i<5;i++) createBullet(2,0.8,1,0.1);
+      else if(currentGun==="Sniper"){
+        const now=performance.now();
+        if(now-lastShotTime>1500){ createBullet(10,3,1); lastShotTime=now; }
+      }
+      else if(currentGun==="SMG") for(let i=0;i<2;i++) createBullet(0.5,1.8,1,0.05);
+    }
+
+    function createBullet(dmg,speed,count,spread=0){
+      const bullet=new THREE.Mesh(new THREE.SphereGeometry(0.1,8,8), new THREE.MeshBasicMaterial({color:0xffff00}));
+      bullet.position.copy(camera.position);
+      const dir=new THREE.Vector3(); camera.getWorldDirection(dir);
+      if(spread>0){ dir.x+=(Math.random()-0.5)*spread; dir.y+=(Math.random()-0.5)*spread; }
+      bullet.userData={velocity:dir.normalize().multiplyScalar(speed),damage:dmg};
+      scene.add(bullet); bullets.push(bullet);
+    }
+
+    function throwGrenade(){
+      const g=new THREE.Mesh(new THREE.SphereGeometry(0.3,16,16), new THREE.MeshStandardMaterial({color:0x444444}));
+      g.position.copy(camera.position);
+      const dir=new THREE.Vector3(); camera.getWorldDirection(dir);
+      g.userData={velocity:dir.multiplyScalar(0.5), spawnTime:performance.now()};
+      scene.add(g); grenades.push(g);
+    }
+
+    function throwSmoke(){
+      const s=new THREE.Mesh(new THREE.SphereGeometry(0.3,16,16), new THREE.MeshStandardMaterial({color:0x222222}));
+      s.position.copy(camera.position);
+      const dir=new THREE.Vector3(); camera.getWorldDirection(dir);
+      s.userData={velocity:dir.multiplyScalar(0.4), spawnTime:performance.now()};
+      scene.add(s); smokes.push(s);
+    }
+
+    function animate(){
+      requestAnimationFrame(animate);
+
+      velocity.set(0,0,0);
+      const speed=0.2;
+      if(moveForward) velocity.z-=speed;
+      if(moveBackward) velocity.z+=speed;
+      if(moveLeft) velocity.x-=speed;
+      if(moveRight) velocity.x+=speed;
+
+      if(velocity.length()>0){
+        const dir=new THREE.Vector3(); camera.getWorldDirection(dir); dir.y=0; dir.normalize();
+        const right=new THREE.Vector3().crossVectors(camera.up,dir).normalize();
+        let move=new THREE.Vector3();
+        move.addScaledVector(dir, velocity.z); move.addScaledVector(right, velocity.x);
+        const newPos=controls.getObject().position.clone().add(move);
+        if(!houseBox.containsPoint(newPos)) controls.getObject().position.add(move);
+      }
+
+      for(let i=bullets.length-1;i>=0;i--){
+        const b=bullets[i]; b.position.add(b.userData.velocity);
+        for(let j=enemies.length-1;j>=0;j--){
+          if(b.position.distanceTo(enemies[j].position)<1){
+            scene.remove(enemies[j]); enemies.splice(j,1);
+            scene.remove(b); bullets.splice(i,1); break;
+          }
+        }
+      }
+
+      for(let i=grenades.length-1;i>=0;i--){
+        const g=grenades[i];
+        g.position.add(g.userData.velocity);
+        g.userData.velocity.y-=0.01;
+        if(performance.now()-g.userData.spawnTime>3000){
+          enemies=enemies.filter((enemy)=>{
+            if(g.position.distanceTo(enemy.position)<5){ scene.remove(enemy); return false; }
+            return true;
+          });
+          if(g.position.distanceTo(camera.position)<5){
+            playerHealth-=40;
+            document.getElementById("health").innerText=playerHealth;
+            if(playerHealth<=0) alert("Game Over!");
+          }
+          scene.remove(g); grenades.splice(i,1);
+        }
+      }
+
+      for(let i=smokes.length-1;i>=0;i--){
+        const s=smokes[i]; s.position.add(s.userData.velocity); s.userData.velocity.y-=0.01;
+        if(performance.now()-s.userData.spawnTime>2000){
+          const cloud=new THREE.Mesh(new THREE.SphereGeometry(3,32,32), new THREE.MeshStandardMaterial({color:0x555555, transparent:true, opacity:0.5}));
+          cloud.position.copy(s.position); scene.add(cloud);
+          setTimeout(()=>scene.remove(cloud),8000);
+          scene.remove(s); smokes.splice(i,1);
+        }
+      }
+
+      renderer.render(scene,camera);
+    }
+
+    init();
+  </script>
+</body>
+</html>
